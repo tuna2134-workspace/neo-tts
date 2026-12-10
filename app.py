@@ -37,11 +37,12 @@ def build_engine(args) -> TTSInference:
                         emotion_ckpt=args.emotion_ckpt)
 
 
-def synth(text: str, emotion: str, steps: int, speed: float, seed: int):
+def synth(text: str, emotion: str, steps: int, speed: float, seed: int, cfg_scale: float = 1.0):
     if not text.strip():
         return None, {}, "", ""
     out = ENGINE.synthesize(text, emotion=emotion, n_steps=int(steps),
-                            dur_scale=float(speed), seed=int(seed) if seed >= 0 else None)
+                            dur_scale=float(speed), seed=int(seed) if seed >= 0 else None,
+                            cfg_scale=float(cfg_scale))
     wav = out["wav"]
     sr = out["sr"]
     info = out["emotion"]
@@ -88,6 +89,7 @@ def main():
                 with gr.Row():
                     speed = gr.Slider(0.8, 1.2, value=1.0, step=0.02, label="話速")
                     seed = gr.Number(value=-1, label="seed (-1: random)", precision=0)
+                cfg = gr.Slider(1.0, 2.0, value=1.0, step=0.05, label="CFG (感情強調)")
                 btn = gr.Button("合成", variant="primary")
                 presets = gr.Dropdown(PRESETS, label="例文", value=None)
             with gr.Column(scale=2):
@@ -96,9 +98,9 @@ def main():
                 phonemes = gr.Textbox(label="音素列", lines=2)
                 detail = gr.Markdown()
         presets.change(lambda t: t, inputs=presets, outputs=text)
-        btn.click(synth, inputs=[text, emotion, steps, speed, seed],
+        btn.click(synth, inputs=[text, emotion, steps, speed, seed, cfg],
                   outputs=[audio, emotion_bar, phonemes, detail])
-        text.submit(synth, inputs=[text, emotion, steps, speed, seed],
+        text.submit(synth, inputs=[text, emotion, steps, speed, seed, cfg],
                     outputs=[audio, emotion_bar, phonemes, detail])
 
     demo.launch(server_name=args.host, server_port=args.port, share=False,

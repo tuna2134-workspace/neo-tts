@@ -165,6 +165,13 @@ def main():
         rec = engine.codec.decode([z])[0]
         orc = spectral_metrics(ref, rec)
         met.update(codec_logmel_l1=orc["logmel_l1"], codec_f0_rmse=orc["f0_rmse"])
+        # ceiling imposed by the emotion-augmentation channel (WORLD)
+        from neotts.data.prosody import modify_prosody
+        ref_world = modify_prosody(ref, SAMPLE_RATE, "neutral", np.random.default_rng(0))
+        zw = engine.codec.encode([ref_world])[0]
+        recw = engine.codec.decode([zw])[0]
+        wm = spectral_metrics(ref, recw)
+        met.update(world_logmel_l1=wm["logmel_l1"], world_f0_rmse=wm["f0_rmse"])
         rows.append(met)
         if k % 5 == 0:
             print(f"{k}: {met}", flush=True)
@@ -175,7 +182,7 @@ def main():
 
     agg = {}
     for key in ["logmel_l1", "f0_rmse", "f0_corr", "dur_mae", "codec_logmel_l1",
-                "codec_f0_rmse", "cer"]:
+                "codec_f0_rmse", "world_logmel_l1", "world_f0_rmse", "cer"]:
         vals = [r[key] for r in rows if not np.isnan(r[key])]
         agg[key] = float(np.mean(vals)) if vals else float("nan")
     print("SUMMARY", json.dumps(agg, indent=2), flush=True)
