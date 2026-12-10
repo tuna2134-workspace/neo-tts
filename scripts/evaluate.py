@@ -7,6 +7,8 @@ Metrics
 * F0 RMSE     : root mean squared F0 error on the DTW-aligned voiced frames.
 * F0 corr     : Pearson correlation of the (time-normalised) F0 contours.
 * Dur MAE     : |predicted duration - ground-truth duration| in seconds.
+* CER         : character error rate of a pretrained Japanese ASR (Whisper)
+                on the generated audio vs. the JSUT transcript (intelligibility).
 * codec-oracle: same metrics for GT audio encoded/decoded through DAC
                 (upper bound imposed by the codec).
 """
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import sys
 from typing import Dict, List
@@ -78,6 +81,33 @@ def spectral_metrics(ref: np.ndarray, hyp: np.ndarray) -> Dict[str, float]:
     return {"logmel_l1": l1, "f0_rmse": f0_rmse, "f0_corr": f0_corr}
 
 
+def normalize_ja(text: str) -> str:
+    import unicodedata
+    t = unicodedata.normalize("NFKC", text)
+    t = re.sub(r"[\s、。！？!?.,・「」『』（）()\[\]…ー〜~\-]", "", t)
+    return t
+
+
+def cer(ref: str, hyp: str) -> float:
+    r, h = normalize_ja(ref), normalize_ja(hyp)
+    if not r:
+        return float("nan")
+    n, m = len(r), len(h)
+    prev = list(range(m + 1))
+    for i in range(1, n + 1):
+        cur = [i] + [0] * m
+        for j in range(1, m + 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (r[i - 1] != h[j - 1]))
+        prev = cur
+    return prev[m] / n
+
+
+def build_asr(model_name: str, device: str):
+    from transformers import pipeline
+    return pipeline("automatic-speech-recognition", model=model_name, device=0 if device == "cuda" else -1,
+                    generate_kwargs={"language": "ja", "task": "transcribe"})
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", default="runs/base/final.pt")
@@ -86,6 +116,8 @@ def main():
     ap.add_argument("--n", type=int, default=40)
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--emotion_ckpt", default="runs/emotion/emotion_head.pt")
+    ap.add_argument("--asr_model", default="openai/whisper-small")
+    ap.add_argument("--no_asr", action="store_true")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -99,6 +131,9 @@ def main():
                 items.append(it)
     items = items[: args.n]
     print(f"evaluating on {len(items)} utterances", flush=True)
+
+    asr = None if args.no_asr else build_asr(args.asr_model, "cuda")
+    print("ASR ready" if asr is not None else "ASR disabled", flush=True)
 
     rows: List[Dict] = []
     for k, it in enumerate(items):
@@ -116,6 +151,15 @@ def main():
         gt_dur = len(ref) / SAMPLE_RATE
         met.update(id=it["id"], gt_dur=gt_dur, pred_dur=len(wav) / SAMPLE_RATE,
                    dur_mae=abs(gt_dur - len(wav) / SAMPLE_RATE))
+        if asr is not None:
+            try:
+                hyp = asr({"raw": wav.astype(np.float32), "sampling_rate": SAMPLE_RATE},
+                          generate_kwargs={"language": "ja", "task": "transcribe"})["text"]
+                met["hyp"] = hyp
+                met["cer"] = cer(text, hyp)
+            except Exception as e:  # pragma: no cover
+                met["cer"] = float("nan")
+                print("ASR failed:", e)
         # codec oracle
         z = engine.codec.encode([ref])[0]
         rec = engine.codec.decode([z])[0]
@@ -130,7 +174,8 @@ def main():
         return
 
     agg = {}
-    for key in ["logmel_l1", "f0_rmse", "f0_corr", "dur_mae", "codec_logmel_l1", "codec_f0_rmse"]:
+    for key in ["logmel_l1", "f0_rmse", "f0_corr", "dur_mae", "codec_logmel_l1",
+                "codec_f0_rmse", "cer"]:
         vals = [r[key] for r in rows if not np.isnan(r[key])]
         agg[key] = float(np.mean(vals)) if vals else float("nan")
     print("SUMMARY", json.dumps(agg, indent=2), flush=True)
