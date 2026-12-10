@@ -182,6 +182,10 @@ class NeoTTS(nn.Module):
         emo = batch["emotion"]                 # (B,) long
         spk = batch["speaker"]                 # (B,) long
 
+        dur_prior = batch.get("dur_prior")
+        if dur_prior is None:      # e.g. ad-hoc batches / smoke tests
+            dur_prior = ph_mask.float() / ph_mask.sum(1, keepdim=True).clamp(min=1)
+
         z0 = self.normalize_latent(lat)
         h = self.text_encoder(ph, ph_mask)
         style = self.style_vector(spk, emo)
@@ -193,7 +197,7 @@ class NeoTTS(nn.Module):
             if step < warmup_steps:
                 # mora-timing prior during warm-up (better than uniform)
                 flen = lat_mask.sum(1).float()
-                d_f = batch["dur_prior"] * flen[:, None]
+                d_f = dur_prior * flen[:, None]
                 d_f = d_f * ph_mask
             else:
                 pw = self.cfg.get("mas_prior_weight", 3.0)
@@ -203,7 +207,7 @@ class NeoTTS(nn.Module):
                                       prior_weight=pw)
                 # blend in gradually instead of switching abruptly at warm-up
                 alpha = min(1.0, (step - warmup_steps) / 2000.0)
-                d_mas = (1 - alpha) * batch["dur_prior"] * lat_mask.sum(1, keepdim=True).float() + alpha * d_mas
+                d_mas = (1 - alpha) * dur_prior * lat_mask.sum(1, keepdim=True).float() + alpha * d_mas
                 # degeneracy guard: if MAS puts (almost) every phoneme on one
                 # frame the alignment has collapsed -> fall back to the
                 # mora-timing prior for this batch
@@ -211,7 +215,7 @@ class NeoTTS(nn.Module):
                 frac_small = ((d_mas <= 1).float() * ph_mask).sum(1) / ph_mask.sum(1).clamp(min=1)
                 dmax = d_mas.max(1).values
                 ok = (frac_small < 0.5) & (dmax < 0.25 * flen) & (dmax < 0.5 * flen.max())
-                prior = batch["dur_prior"] * flen[:, None] * ph_mask
+                prior = dur_prior * flen[:, None] * ph_mask
                 d_f = torch.where(ok[:, None], d_mas, prior)
                 d_f = d_f * ph_mask
                 d_f = d_f * (flen[:, None] / d_f.sum(1, keepdim=True).clamp(min=1e-6))
