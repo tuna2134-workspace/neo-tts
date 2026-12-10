@@ -216,18 +216,17 @@ def main() -> None:
                 del eval_model
 
             if step % args.save_every == 0:
-                ckpt = {
-                    "model": model.state_dict(),
-                    "optimizer": opt.state_dict(),
-                    "ema": ema.state_dict(),
-                    "config": cfg,
-                    "step": step,
-                    "vocab_size": len(vocab),
-                }
-                torch.save(ckpt, os.path.join(args.out, f"step_{step:06d}.pt"))
-                torch.save({**ckpt, "model": {k: v.clone() for k, v in ckpt["model"].items()}},
+                state = model.state_dict()
+                # lean periodic checkpoint (weights only)
+                torch.save({"model": state, "config": cfg, "step": step,
+                            "vocab_size": len(vocab)},
+                           os.path.join(args.out, f"step_{step:06d}.pt"))
+                # full checkpoint for resuming
+                torch.save({"model": state, "optimizer": opt.state_dict(),
+                            "ema": ema.state_dict(), "config": cfg, "step": step,
+                            "vocab_size": len(vocab)},
                            os.path.join(args.out, "last.pt"))
-                rotate_checkpoints(args.out, keep=1)
+                rotate_checkpoints(args.out, keep=2)
                 print(f"saved checkpoint {step}", flush=True)
 
     # final EMA weights
