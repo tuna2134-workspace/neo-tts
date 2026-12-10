@@ -217,8 +217,10 @@ def main() -> None:
 
             if step % args.save_every == 0:
                 state = model.state_dict()
-                # lean periodic checkpoint (weights only)
-                torch.save({"model": state, "config": cfg, "step": step,
+                # periodic checkpoint stores the EMA weights (what we listen to)
+                ema_state = {k: v.detach().clone() for k, v in state.items()}
+                ema.apply_to_state(ema_state)
+                torch.save({"model": ema_state, "ema": True, "config": cfg, "step": step,
                             "vocab_size": len(vocab)},
                            os.path.join(args.out, f"step_{step:06d}.pt"))
                 # full checkpoint for resuming

@@ -22,7 +22,12 @@ class TTSInference:
         self.vocab = load_vocab(os.path.join(data_dir, "vocab.json"))
         cfg["vocab_size"] = len(self.vocab)
         self.model = NeoTTS(cfg)
-        self.model.load_state_dict(ck["model"], strict=False)
+        missing, unexpected = self.model.load_state_dict(ck["model"], strict=False)
+        if missing:
+            raise RuntimeError(
+                f"checkpoint {checkpoint} is missing {len(missing)} parameters "
+                f"(e.g. {missing[:3]}); it was trained with a different architecture. "
+                "Retrain or use a matching checkpoint.")
         self.model.to(self.device).eval()
         self.cfg = cfg
 
@@ -52,7 +57,8 @@ class TTSInference:
 
     @torch.inference_mode()
     def synthesize(self, text: str, emotion: str = "auto", n_steps: int = 16,
-                   dur_scale: float = 1.0, seed: Optional[int] = None) -> Dict:
+                   dur_scale: float = 1.0, seed: Optional[int] = None,
+                   cfg_scale: float = 1.0) -> Dict:
         toks = self.phonemizer.phonemes(text)
         ids = encode_phonemes(toks, self.vocab)
         ph = torch.tensor([ids], dtype=torch.long, device=self.device)
@@ -62,7 +68,8 @@ class TTSInference:
         if seed is not None:
             gen = torch.Generator(device=self.device).manual_seed(int(seed))
         out = self.model.infer(ph, mask, torch.zeros(1, dtype=torch.long, device=self.device),
-                              emo, n_steps=n_steps, dur_scale=dur_scale, generator=gen)
+                              emo, n_steps=n_steps, dur_scale=dur_scale, generator=gen,
+                              cfg_scale=cfg_scale)
         z = self.pca.unproject(out["latents"].float())
         wav = self.codec.decode(z)[0]
         dur = out["durations"][0].cpu().tolist()

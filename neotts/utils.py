@@ -35,6 +35,12 @@ class EMA:
                 self.shadow[k].mul_(d).add_(v.detach().float(), alpha=1.0 - d)
 
     @torch.no_grad()
+    def apply_to_state(self, state_dict) -> None:
+        for k, v in self.shadow.items():
+            if k in state_dict:
+                state_dict[k] = v.to(state_dict[k].dtype).clone()
+
+    @torch.no_grad()
     def copy_to(self, model: torch.nn.Module) -> None:
         sd = model.state_dict()
         for k, v in self.shadow.items():

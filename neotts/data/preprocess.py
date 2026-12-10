@@ -55,7 +55,11 @@ def worker(task: Dict) -> Dict:
     wav = load_wav(task["wav"], sr=SAMPLE_RATE, trim=True, top_db=40.0)
     if len(wav) < int(0.25 * SAMPLE_RATE):
         return {**task, "skip": True}
-    wav = modify_prosody(wav, SAMPLE_RATE, task["emotion"], rng)
+    if task.get("world", False) or task["emotion"] != "neutral":
+        # raw neutral audio is kept untouched (quality), the "twin" neutral and
+        # the emotional variants go through the same WORLD channel so that the
+        # vocoder cannot act as an emotion cue
+        wav = modify_prosody(wav, SAMPLE_RATE, task["emotion"], rng)
     toks = _get_phonemizer().phonemes(task["text"])
     return {
         "id": task["id"],
@@ -127,9 +131,9 @@ def main() -> None:
             # appears in *both* classes and cannot become a label cue.
             tasks.append(dict(id=f"{item_id}__wn", wav=p, text=text, split="train",
                               emotion="neutral", world=True, seed=seed + 7))
-            emo = rng.choice([e for e in EMOTIONS if e != "neutral"])
-            tasks.append(dict(id=f"{item_id}__{emo}", wav=p, text=text, split="train",
-                              emotion=emo, world=True, seed=seed + 1))
+            for k, emo in enumerate(rng.sample([e for e in EMOTIONS if e != "neutral"], 2)):
+                tasks.append(dict(id=f"{item_id}__{emo}", wav=p, text=text, split="train",
+                                  emotion=emo, world=True, seed=seed + 1 + k))
 
     # encode similar lengths together to limit padding
     sizes = {t["id"]: os.path.getsize(t["wav"]) for t in tasks}

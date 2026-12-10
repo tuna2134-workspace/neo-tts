@@ -29,6 +29,7 @@ def main():
     ap.add_argument("--steps", type=int, default=16)
     ap.add_argument("--dur_scale", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=None)
+    ap.add_argument("--cfg_scale", type=float, default=1.0)
     ap.add_argument("--out", default="outputs/sample.wav")
     ap.add_argument("--all_emotions", action="store_true", help="render every emotion")
     args = ap.parse_args()
@@ -39,7 +40,8 @@ def main():
     emotions = EMOTIONS if args.all_emotions else [args.emotion]
     for emo in emotions:
         res = engine.synthesize(args.text, emotion=emo, n_steps=args.steps,
-                                dur_scale=args.dur_scale, seed=args.seed)
+                                dur_scale=args.dur_scale, seed=args.seed,
+                                cfg_scale=args.cfg_scale)
         suffix = "" if len(emotions) == 1 else f"_{emo}"
         path = os.path.splitext(args.out)[0] + suffix + ".wav"
         save_wav(path, res["wav"], res["sr"])
