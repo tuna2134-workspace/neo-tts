@@ -197,7 +197,8 @@ class DiT(nn.Module):
     def forward(self, x: torch.Tensor, t: torch.Tensor, global_cond: torch.Tensor,
                 ctx: torch.Tensor, ctx_mask: torch.Tensor,
                 x_mask: torch.Tensor) -> torch.Tensor:
-        """x: (B,T,1024) flow sample.  t: (B,) in [0,1].  global_cond: (B,dim)."""
+        """x: (B,T,latent).  t: (B,) in [0,1].  global_cond: (B,dim).
+        ctx: frame-aligned text (B,T,ctx_dim)."""
         B, T, _ = x.shape
         p = self.patch_size
         if T % p:
@@ -206,17 +207,26 @@ class DiT(nn.Module):
             x_mask = F.pad(x_mask, (0, pad), value=False)
         xp = rearrange(x, "b (t p) d -> b t (p d)", p=p)
         h = self.in_proj(xp)
-        h = h + self.x_pos_scale * sinusoidal_1d(h.shape[1], self.dim, x.device)[None]
 
-        # frame-aligned text: add (patch-pooled) + give the keys absolute positions
+        # ---- conditioning vector: timestep + global style --------------------
+        temb = self.t_mlp(sinusoidal_embedding(t, self.dim))
+        cond = self.cond_mlp(torch.cat([temb, global_cond], dim=-1))
+
+        # ---- frame-aligned text at the same (patch) rate as the queries ------
         Tk = ctx.shape[1]
         if Tk % p:
             ctx = F.pad(ctx, (0, 0, 0, p - Tk % p))
             ctx_mask = F.pad(ctx_mask, (0, p - Tk % p), value=False)
-        ctxp = rearrange(ctx, "b (t p) d -> b t (p d)", p=p)
-        h = h + self.ctx_add(ctxp)
-        ctx = ctx + self.ctx_pos_scale * sinusoidal_1d(ctx.shape[1], ctx.shape[-1], x.device)[None]
-        ctx = self.ctx_proj(ctx)
+        ctxp = rearrange(ctx, "b (t p) d -> b t (p d)", p=p)      # (B, Tp, p*d)
+        h = h + self.ctx_add(ctxp)                                 # F5-TTS style
+
+        ctx_kv = rearrange(ctx, "b (t p) d -> b t d p", p=p).mean(-1)   # (B, Tp, d)
+        ctx_kv = ctx_kv + self.ctx_pos_scale * sinusoidal_1d(
+            ctx_kv.shape[1], ctx_kv.shape[-1], x.device)[None]
+        ctx_kv = self.ctx_proj(ctx_kv)
+        ctx_kv_mask = ctx_mask[:, ::p]
+
+        h = h + self.x_pos_scale * sinusoidal_1d(h.shape[1], self.dim, x.device)[None]
 
         if x_mask is not None:
             pmask = x_mask[:, ::p]
@@ -226,7 +236,7 @@ class DiT(nn.Module):
             attn_mask = None
 
         for blk in self.blocks:
-            h = blk(h, cond, ctx, ctx_mask, attn_mask)
+            h = blk(h, cond, ctx_kv, ctx_kv_mask, attn_mask)
 
         s, c = self.ada_out(cond)[:, None, :].chunk(2, dim=-1)
         h = self.norm_out(h) * (1 + c) + s

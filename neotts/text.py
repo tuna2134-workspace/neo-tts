@@ -48,7 +48,7 @@ class JapanesePhonemizer:
             toks.pop(0)
         while toks and toks[-1] == PAUSE:
             toks.pop()
-        stripped = text.rstrip()
+        stripped = re.sub(r"[」』）)\]】》〉”\"']+$", "", text.rstrip())
         if stripped.endswith(("?", "？")):
             toks.append("_q")
         elif stripped.endswith(("!", "！")):

@@ -122,9 +122,14 @@ def main() -> None:
         tasks.append(dict(id=item_id, wav=p, text=text, split=split,
                           emotion="neutral", seed=seed))
         if split == "train" and rng.random() < args.aug_prob:
+            # twin: the same rendition through the WORLD channel, once neutral
+            # and once with the emotion prosody.  The vocoder channel therefore
+            # appears in *both* classes and cannot become a label cue.
+            tasks.append(dict(id=f"{item_id}__wn", wav=p, text=text, split="train",
+                              emotion="neutral", world=True, seed=seed + 7))
             emo = rng.choice([e for e in EMOTIONS if e != "neutral"])
             tasks.append(dict(id=f"{item_id}__{emo}", wav=p, text=text, split="train",
-                              emotion=emo, seed=seed + 1))
+                              emotion=emo, world=True, seed=seed + 1))
 
     # encode similar lengths together to limit padding
     sizes = {t["id"]: os.path.getsize(t["wav"]) for t in tasks}

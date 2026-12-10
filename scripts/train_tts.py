@@ -58,13 +58,13 @@ def batch_to_device(batch: Dict, device) -> Dict:
 
 
 @torch.no_grad()
-def validate(model: NeoTTS, loader, device) -> float:
+def validate(model: NeoTTS, loader, device, step: int = 10 ** 9) -> float:
     model.eval()
     total, n = 0.0, 0
     for i, batch in enumerate(loader):
         batch = batch_to_device(batch, device)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            out = model.compute_loss(batch, step=10 ** 9)
+            out = model.compute_loss(batch, step=step)
         total += float(out["cfm"])
         n += 1
         if i >= 30:
@@ -202,7 +202,7 @@ def main() -> None:
                 acc_n = 0
 
             if step % args.val_every == 0:
-                v = validate(model, val_dl, device)
+                v = validate(model, val_dl, device, step=step)
                 writer.add_scalar("val/cfm", v, step)
                 print(f"[val] step {step} cfm {v:.5f}", flush=True)
                 with open(log_path, "a", encoding="utf-8") as f:

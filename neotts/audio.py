@@ -47,7 +47,9 @@ def load_wav(path: str, sr: int = SAMPLE_RATE, trim: bool = True,
         wav = np.concatenate([np.zeros(pad, np.float32), wav, np.zeros(pad, np.float32)])
     peak = float(np.abs(wav).max()) if wav.size else 0.0
     if peak > 1e-6:
-        wav = wav / peak * 0.95
+        # keep 4 dB of head-room so that the emotion gain below is not
+        # cancelled by a second peak normalisation
+        wav = wav / peak * 0.6
     return wav.astype(np.float32)
 
 
