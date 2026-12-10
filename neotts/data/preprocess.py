@@ -55,8 +55,7 @@ def worker(task: Dict) -> Dict:
     wav = load_wav(task["wav"], sr=SAMPLE_RATE, trim=True, top_db=40.0)
     if len(wav) < int(0.25 * SAMPLE_RATE):
         return {**task, "skip": True}
-    if task["emotion"] != "neutral":
-        wav = modify_prosody(wav, SAMPLE_RATE, task["emotion"], rng)
+    wav = modify_prosody(wav, SAMPLE_RATE, task["emotion"], rng)
     toks = _get_phonemizer().phonemes(task["text"])
     return {
         "id": task["id"],

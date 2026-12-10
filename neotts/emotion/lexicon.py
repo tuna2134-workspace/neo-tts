@@ -14,6 +14,7 @@ the prosody embedding.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Dict, Tuple
 
 EMOTIONS = ["neutral", "happy", "sad", "angry", "surprised"]
@@ -51,7 +52,7 @@ _SURP_RE = re.compile("|".join(LEXICON["surprised"]))
 
 def weak_label(text: str) -> Tuple[str, float]:
     """Return (emotion, confidence) from surface cues.  Defaults to neutral."""
-    t = text.strip()
+    t = unicodedata.normalize("NFKC", text).strip()
     if not t:
         return "neutral", 0.5
     scores = {

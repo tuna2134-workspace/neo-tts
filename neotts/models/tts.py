@@ -74,6 +74,10 @@ def distribute_durations_np(dur, total: int, valid_len: int):
     import numpy as np
 
     d = np.maximum(np.floor(dur[:valid_len]).astype(np.int64), 0)
+    if total >= valid_len:
+        d = np.maximum(d, 1)          # never let a phoneme vanish
+        if d.sum() > total:
+            d = np.maximum(np.floor(dur[:valid_len]).astype(np.int64), 0)
     diff = int(total) - int(d.sum())
     if diff > 0:
         frac = dur[:valid_len] - np.floor(dur[:valid_len])
@@ -123,6 +127,9 @@ class NeoTTS(nn.Module):
         self.style_mlp = nn.Sequential(
             nn.Linear(2 * dd, dd), nn.SiLU(), nn.Linear(dd, dd)
         )
+        # emotion/speaker also modulate speaking rate
+        self.style_to_text = nn.Linear(dd, td, bias=False)
+        nn.init.normal_(self.style_to_text.weight, std=0.01)
         self.dit = DiT(
             latent_dim=self.latent_dim, patch_size=self.patch_size, dim=dd,
             depth=cfg["dit_layers"], heads=cfg["dit_heads"], ff=cfg["dit_ff"],
@@ -177,7 +184,9 @@ class NeoTTS(nn.Module):
 
         z0 = self.normalize_latent(lat)
         h = self.text_encoder(ph, ph_mask)
-        log_d = self.duration_predictor(h, ph_mask)
+        style = self.style_vector(spk, emo)
+        h_dur = h + self.style_to_text(style)[:, None, :]
+        log_d = self.duration_predictor(h_dur, ph_mask)
 
         with torch.no_grad():
             frame_feats = self.frame_proj(lat.detach())
@@ -187,7 +196,14 @@ class NeoTTS(nn.Module):
                 d_f = batch["dur_prior"] * flen[:, None]
                 d_f = d_f * ph_mask
             else:
-                d_mas = mas_durations(h.detach(), frame_feats, ph_mask, lat_mask)
+                pw = self.cfg.get("mas_prior_weight", 3.0)
+                if step > 0.5 * self.cfg.get("max_steps", 60000):
+                    pw *= 0.5
+                d_mas = mas_durations(h.detach(), frame_feats, ph_mask, lat_mask,
+                                      prior_weight=pw)
+                # blend in gradually instead of switching abruptly at warm-up
+                alpha = min(1.0, (step - warmup_steps) / 2000.0)
+                d_mas = (1 - alpha) * batch["dur_prior"] * lat_mask.sum(1, keepdim=True).float() + alpha * d_mas
                 # degeneracy guard: if MAS puts (almost) every phoneme on one
                 # frame the alignment has collapsed -> fall back to the
                 # mora-timing prior for this batch
@@ -198,6 +214,7 @@ class NeoTTS(nn.Module):
                 prior = batch["dur_prior"] * flen[:, None] * ph_mask
                 d_f = torch.where(ok[:, None], d_mas, prior)
                 d_f = d_f * ph_mask
+                d_f = d_f * (flen[:, None] / d_f.sum(1, keepdim=True).clamp(min=1e-6))
 
         # integer durations that sum exactly to the number of valid frames
         durs_int = torch.zeros_like(ph)
@@ -230,7 +247,6 @@ class NeoTTS(nn.Module):
         x_t = (1 - t[:, None, None]) * z0 + t[:, None, None] * eps
         v_tgt = eps - z0
 
-        style = self.style_vector(spk, emo)
         if self.training and self.cfg.get("emotion_dropout", 0.1) > 0:
             drop = torch.rand(B, device=z0.device) < self.cfg["emotion_dropout"]
             if drop.any():
@@ -263,12 +279,14 @@ class NeoTTS(nn.Module):
     def infer(self, phonemes: torch.Tensor, phoneme_mask: torch.Tensor,
               spk_ids: torch.Tensor, emo_cond: torch.Tensor,
               n_steps: int = 16, dur_scale: float = 1.0,
-              generator: Optional[torch.Generator] = None) -> Dict[str, torch.Tensor]:
+              generator: Optional[torch.Generator] = None,
+              cfg_scale: float = 1.0) -> Dict[str, torch.Tensor]:
         """phonemes (B,Tt) ids, emo_cond (B,) ids or (B,E) soft distribution."""
         B = phonemes.shape[0]
         spk_ids = spk_ids.reshape(-1)
         h = self.text_encoder(phonemes, phoneme_mask)
-        log_d = self.duration_predictor(h, phoneme_mask)
+        style = self.style_vector(spk_ids, emo_cond)
+        log_d = self.duration_predictor(h + self.style_to_text(style)[:, None, :], phoneme_mask)
         dur = torch.exp(log_d.clamp(-3.0, 5.0)) * phoneme_mask * dur_scale
 
         durs_int = torch.zeros_like(phonemes)
@@ -286,12 +304,15 @@ class NeoTTS(nn.Module):
         h_exp, exp_mask = self.expand_text(h, durs_int)
         frame_mask = torch.arange(Tf, device=h.device)[None, :] < total_frames[:, None]
 
-        style = self.style_vector(spk_ids, emo_cond)
+        style_null = torch.zeros_like(style)
         z = torch.randn(B, Tf, self.latent_dim, device=h.device, generator=generator)
         ts = torch.linspace(1.0, 0.0, n_steps + 1, device=h.device)
         for i in range(n_steps):
             t = ts[i].expand(B)
             v = self.dit(z, t, style, h_exp, frame_mask, frame_mask)
+            if cfg_scale != 1.0:
+                v_u = self.dit(z, t, style_null, h_exp, frame_mask, frame_mask)
+                v = v_u + cfg_scale * (v - v_u)
             z = z + (ts[i + 1] - ts[i]) * v
         z = self.denormalize_latent(z) * frame_mask[..., None].float()
         return {"latents": z, "durations": durs_int, "frame_mask": frame_mask}

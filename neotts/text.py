@@ -48,6 +48,11 @@ class JapanesePhonemizer:
             toks.pop(0)
         while toks and toks[-1] == PAUSE:
             toks.pop()
+        stripped = text.rstrip()
+        if stripped.endswith(("?", "？")):
+            toks.append("_q")
+        elif stripped.endswith(("!", "！")):
+            toks.append("_ex")
         out: List[str] = []
         for t in toks:
             if t == PAUSE and out and out[-1] == PAUSE:
@@ -92,8 +97,9 @@ PHONEME_WEIGHT = {
     "A": 0.8, "I": 0.8, "U": 0.8, "E": 0.8, "O": 0.8,
     # moraic nasal / geminate
     "N": 0.9, "cl": 0.9,
-    # pauses
+    # pauses / punctuation cues
     PAUSE: 2.5,
+    "_q": 0.35, "_ex": 0.35,
     # semivowels
     "y": 0.35, "w": 0.45,
     # single consonants

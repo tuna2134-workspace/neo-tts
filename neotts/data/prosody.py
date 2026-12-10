@@ -36,8 +36,10 @@ STYLES: Dict[str, Dict[str, float]] = {
 
 
 def modify_prosody(wav: np.ndarray, sr: int, emotion: str, rng: np.random.Generator) -> np.ndarray:
-    if emotion == "neutral" or pw is None:
+    if pw is None:
         return wav
+    # NOTE: the neutral style also goes through the WORLD round-trip so that
+    # "vocoder artefacts" cannot become a cue for the emotion label.
     st = STYLES[emotion]
     f0_k = st["f0"] * float(rng.normal(1.0, 0.015))
     rng_k = st["rng"] * float(rng.normal(1.0, 0.04))
@@ -50,13 +52,15 @@ def modify_prosody(wav: np.ndarray, sr: int, emotion: str, rng: np.random.Genera
 
     f0, sp, ap = pw.wav2world(y, sr, fft_size=2048, frame_period=5.0)
     voiced = f0 > 0
-    if voiced.any():
+    if emotion != "neutral" and voiced.any():
         mu = float(np.mean(f0[voiced]))
         f0[voiced] = np.clip(mu * f0_k + (f0[voiced] - mu) * rng_k, 50.0, 700.0)
     out = pw.synthesize(f0, sp, ap, sr, frame_period=5.0)
     out = out[: len(y)] if len(out) >= len(y) else np.pad(out, (0, len(y) - len(out)))
     out = out * gain
+    # only attenuate: re-normalising to a fixed peak would cancel the gain
+    # difference that carries the emotion cue
     peak = float(np.abs(out).max())
     if peak > 0.99:
-        out = out / peak * 0.99
+        out = out * (0.99 / peak)
     return out.astype(np.float32)

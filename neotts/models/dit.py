@@ -32,6 +32,18 @@ def sinusoidal_embedding(t: torch.Tensor, dim: int, max_period: float = 10000.0)
     return emb
 
 
+def sinusoidal_1d(T: int, dim: int, device, base: float = 10000.0) -> torch.Tensor:
+    """Fixed absolute position embedding (T, dim)."""
+    half = dim // 2
+    pos = torch.arange(T, device=device, dtype=torch.float32)[:, None]
+    freqs = torch.exp(-math.log(base) * torch.arange(half, device=device, dtype=torch.float32) / half)
+    ang = pos * freqs[None, :]
+    emb = torch.cat([torch.cos(ang), torch.sin(ang)], dim=-1)
+    if dim % 2:
+        emb = F.pad(emb, (0, 1))
+    return emb
+
+
 class RoPE1D(nn.Module):
     def __init__(self, head_dim: int, base: float = 10000.0):
         super().__init__()
@@ -158,6 +170,17 @@ class DiT(nn.Module):
         self.dim = dim
         self.in_proj = nn.Linear(latent_dim * patch_size, dim)
         self.ctx_proj = nn.Linear(ctx_dim, dim) if ctx_dim != dim else nn.Identity()
+        # absolute frame-position information (cross-attention has no RoPE):
+        #   * the query patch knows *where* it is in the utterance,
+        #   * every text key knows which frame it came from,
+        #   * the frame-aligned text is also added directly to the stream
+        #     (F5-TTS style), which makes the latent<->frame correspondence
+        #     explicit instead of relying on content matching alone.
+        self.x_pos_scale = nn.Parameter(torch.tensor(0.1))
+        self.ctx_pos_scale = nn.Parameter(torch.tensor(0.1))
+        self.ctx_add = nn.Linear(ctx_dim * patch_size, dim)
+        nn.init.normal_(self.ctx_add.weight, std=0.02)
+        nn.init.zeros_(self.ctx_add.bias)
         self.t_mlp = nn.Sequential(nn.Linear(dim, dim), nn.SiLU(), nn.Linear(dim, dim))
         self.cond_mlp = nn.Sequential(
             nn.Linear(2 * dim, cond_dim), nn.SiLU(), nn.Linear(cond_dim, cond_dim)
@@ -183,9 +206,16 @@ class DiT(nn.Module):
             x_mask = F.pad(x_mask, (0, pad), value=False)
         xp = rearrange(x, "b (t p) d -> b t (p d)", p=p)
         h = self.in_proj(xp)
+        h = h + self.x_pos_scale * sinusoidal_1d(h.shape[1], self.dim, x.device)[None]
 
-        temb = self.t_mlp(sinusoidal_embedding(t, self.dim))
-        cond = self.cond_mlp(torch.cat([temb, global_cond], dim=-1))
+        # frame-aligned text: add (patch-pooled) + give the keys absolute positions
+        Tk = ctx.shape[1]
+        if Tk % p:
+            ctx = F.pad(ctx, (0, 0, 0, p - Tk % p))
+            ctx_mask = F.pad(ctx_mask, (0, p - Tk % p), value=False)
+        ctxp = rearrange(ctx, "b (t p) d -> b t (p d)", p=p)
+        h = h + self.ctx_add(ctxp)
+        ctx = ctx + self.ctx_pos_scale * sinusoidal_1d(ctx.shape[1], ctx.shape[-1], x.device)[None]
         ctx = self.ctx_proj(ctx)
 
         if x_mask is not None:
