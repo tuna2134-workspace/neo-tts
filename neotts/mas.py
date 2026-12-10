@@ -44,10 +44,16 @@ def mas_durations(
     device = text_feats.device
     NEG = -1e4
 
-    # cosine similarity -> scale free, so the band prior is meaningful even
-    # when the projector is still weak
-    hf = torch.nn.functional.normalize(text_feats.float(), dim=-1)
-    zf = torch.nn.functional.normalize(frame_feats.float(), dim=-1)
+    # Remove the utterance-global component before the cosine similarity:
+    # otherwise a single token whose feature happens to align with the mean
+    # frame can absorb every frame (the degenerate "1 frame everywhere else"
+    # solution).  After centering only the *variation* across frames matters.
+    fm = frame_mask.unsqueeze(-1).float()
+    tm = text_mask.unsqueeze(-1).float()
+    zm = (frame_feats.float() * fm).sum(1, keepdim=True) / fm.sum(1, keepdim=True).clamp(min=1)
+    hm = (text_feats.float() * tm).sum(1, keepdim=True) / tm.sum(1, keepdim=True).clamp(min=1)
+    hf = torch.nn.functional.normalize(text_feats.float() - hm, dim=-1)
+    zf = torch.nn.functional.normalize(frame_feats.float() - zm, dim=-1)
     score = torch.bmm(hf, zf.transpose(1, 2)) / temperature
 
     tlen = text_mask.sum(1).clamp(min=1).float()          # (B,)

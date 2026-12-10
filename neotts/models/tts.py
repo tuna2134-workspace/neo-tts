@@ -187,7 +187,17 @@ class NeoTTS(nn.Module):
                 d_f = batch["dur_prior"] * flen[:, None]
                 d_f = d_f * ph_mask
             else:
-                d_f = mas_durations(h.detach(), frame_feats, ph_mask, lat_mask)
+                d_mas = mas_durations(h.detach(), frame_feats, ph_mask, lat_mask)
+                # degeneracy guard: if MAS puts (almost) every phoneme on one
+                # frame the alignment has collapsed -> fall back to the
+                # mora-timing prior for this batch
+                flen = lat_mask.sum(1).float()
+                frac_small = ((d_mas <= 1).float() * ph_mask).sum(1) / ph_mask.sum(1).clamp(min=1)
+                dmax = d_mas.max(1).values
+                ok = (frac_small < 0.5) & (dmax < 0.25 * flen) & (dmax < 0.5 * flen.max())
+                prior = batch["dur_prior"] * flen[:, None] * ph_mask
+                d_f = torch.where(ok[:, None], d_mas, prior)
+                d_f = d_f * ph_mask
 
         # integer durations that sum exactly to the number of valid frames
         durs_int = torch.zeros_like(ph)
@@ -233,11 +243,13 @@ class NeoTTS(nn.Module):
         with torch.no_grad():
             dmax = durs_int.float().masked_fill(~ph_mask, 0).max(dim=1).values.mean()
             dzero = (durs_int <= 1).float()[ph_mask].mean()
+            bad = 0.0 if step < warmup_steps else float((~ok).float().mean())
 
         return {
             "loss": cfm_loss + self.cfg["dur_weight"] * dur_loss + self.cfg["proj_weight"] * proj_loss,
             "dmax": dmax.detach(),
             "dsmall": dzero.detach(),
+            "mas_bad": torch.tensor(bad, device=lat.device),
             "cfm": cfm_loss.detach(),
             "dur": dur_loss.detach(),
             "proj": proj_loss.detach(),
