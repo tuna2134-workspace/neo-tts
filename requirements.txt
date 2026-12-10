@@ -1,0 +1,12 @@
+torch>=2.6
+transformers>=4.48
+librosa
+soundfile
+pyopenjtalk>=0.4
+pyworld
+einops
+numpy
+pyyaml
+tensorboard
+gradio
+huggingface_hub
