@@ -14,7 +14,9 @@ n_emotions: 5
 n_speakers: 1
 emotion_dropout: 0.1
 dur_weight: 0.1
-proj_weight: 0.2
+ctc_weight: 0.3
+ctc_dim: 256
+ctc_layers: 3
 batch_size: 16
 lr: 1.0e-4
 weight_decay: 0.01

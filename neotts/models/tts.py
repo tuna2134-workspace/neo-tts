@@ -20,7 +20,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from ..mas import mas_durations
+from .ctc import CTCAligner, ctc_viterbi_durations
 from .dit import DiT
 
 
@@ -116,9 +116,10 @@ class NeoTTS(nn.Module):
             ff=cfg["text_ff"], dropout=cfg["dropout"],
         )
         self.duration_predictor = DurationPredictor(td)
-        # projection latent -> text-feature space, used for MAS + bootstrap loss
-        self.frame_proj = nn.Sequential(
-            nn.LayerNorm(self.latent_dim), nn.Linear(self.latent_dim, td)
+        # independent CTC aligner (latent frames -> phoneme posteriors)
+        self.aligner = CTCAligner(
+            in_dim=self.latent_dim, dim=cfg.get("ctc_dim", 256),
+            layers=cfg.get("ctc_layers", 3), vocab=vocab_size, dropout=cfg["dropout"],
         )
         self.spk_emb = nn.Embedding(self.n_speakers, dd)
         self.emo_emb = nn.Embedding(self.n_emotions, dd)
@@ -177,7 +178,7 @@ class NeoTTS(nn.Module):
     def compute_loss(self, batch: Dict, step: int, warmup_steps: int = 2000) -> Dict[str, torch.Tensor]:
         ph = batch["phonemes"]                 # (B,Tt) long
         ph_mask = batch["phoneme_mask"]        # (B,Tt) bool
-        lat = batch["latents"]                 # (B,Tf,1024) float32 raw
+        lat = batch["latents"]                 # (B,Tf,128)
         lat_mask = batch["latent_mask"]        # (B,Tf) bool
         emo = batch["emotion"]                 # (B,) long
         spk = batch["speaker"]                 # (B,) long
@@ -185,6 +186,7 @@ class NeoTTS(nn.Module):
         dur_prior = batch.get("dur_prior")
         if dur_prior is None:      # e.g. ad-hoc batches / smoke tests
             dur_prior = ph_mask.float() / ph_mask.sum(1, keepdim=True).clamp(min=1)
+        flen = lat_mask.sum(1, keepdim=True).float()
 
         z0 = self.normalize_latent(lat)
         h = self.text_encoder(ph, ph_mask)
@@ -192,33 +194,19 @@ class NeoTTS(nn.Module):
         h_dur = h + self.style_to_text(style)[:, None, :]
         log_d = self.duration_predictor(h_dur, ph_mask)
 
+        # ---- CTC alignment: an *independent* supervision signal ---------- #
+        logits = self.aligner(lat.detach())
+        log_p = F.log_softmax(logits.float(), dim=-1)
+        ctc_loss = F.ctc_loss(
+            log_p.transpose(0, 1), ph, lat_mask.sum(1), ph_mask.sum(1),
+            blank=0, zero_infinity=True,
+        )
         with torch.no_grad():
-            frame_feats = self.frame_proj(lat.detach())
-            if step < warmup_steps:
-                # mora-timing prior during warm-up (better than uniform)
-                flen = lat_mask.sum(1).float()
-                d_f = dur_prior * flen[:, None]
-                d_f = d_f * ph_mask
-            else:
-                pw = self.cfg.get("mas_prior_weight", 3.0)
-                if step > 0.5 * self.cfg.get("max_steps", 60000):
-                    pw *= 0.5
-                d_mas = mas_durations(h.detach(), frame_feats, ph_mask, lat_mask,
-                                      prior_weight=pw)
-                # blend in gradually instead of switching abruptly at warm-up
-                alpha = min(1.0, (step - warmup_steps) / 2000.0)
-                d_mas = (1 - alpha) * dur_prior * lat_mask.sum(1, keepdim=True).float() + alpha * d_mas
-                # degeneracy guard: if MAS puts (almost) every phoneme on one
-                # frame the alignment has collapsed -> fall back to the
-                # mora-timing prior for this batch
-                flen = lat_mask.sum(1).float()
-                frac_small = ((d_mas <= 1).float() * ph_mask).sum(1) / ph_mask.sum(1).clamp(min=1)
-                dmax = d_mas.max(1).values
-                ok = (frac_small < 0.5) & (dmax < 0.25 * flen) & (dmax < 0.5 * flen.max())
-                prior = dur_prior * flen[:, None] * ph_mask
-                d_f = torch.where(ok[:, None], d_mas, prior)
-                d_f = d_f * ph_mask
-                d_f = d_f * (flen[:, None] / d_f.sum(1, keepdim=True).clamp(min=1e-6))
+            d_ctc, ok = ctc_viterbi_durations(log_p.detach(), ph, ph_mask.sum(1),
+                                              lat_mask.sum(1))
+            d_ctc = d_ctc * (flen / d_ctc.sum(1, keepdim=True).clamp(min=1e-3))
+            d_f = torch.where(ok[:, None], d_ctc, dur_prior * flen)
+            d_f = d_f * ph_mask
 
         # integer durations that sum exactly to the number of valid frames
         durs_int = torch.zeros_like(ph)
@@ -233,16 +221,9 @@ class NeoTTS(nn.Module):
 
         h_exp, exp_mask = self.expand_text(h, durs_int)
 
-        # ---- duration loss (MAS pseudo labels) -------------------------- #
+        # ---- duration loss (CTC pseudo labels) --------------------------- #
         tgt = torch.log(durs_int.float().clamp(min=0.5))
         dur_loss = F.mse_loss(log_d[ph_mask], tgt[ph_mask])
-
-        # ---- alignment-projection bootstrap loss ------------------------ #
-        # teach frame_proj to map latent frames into the text-feature space
-        with torch.no_grad():
-            proj_tgt = h_exp.detach()
-        proj_pred = self.frame_proj(lat)
-        proj_loss = F.mse_loss(proj_pred[lat_mask], proj_tgt[exp_mask])
 
         # ---- conditional flow matching ---------------------------------- #
         B = z0.shape[0]
@@ -263,16 +244,16 @@ class NeoTTS(nn.Module):
         with torch.no_grad():
             dmax = durs_int.float().masked_fill(~ph_mask, 0).max(dim=1).values.mean()
             dzero = (durs_int <= 1).float()[ph_mask].mean()
-            bad = 0.0 if step < warmup_steps else float((~ok).float().mean())
+            ctc_fail = float((~ok).float().mean())
 
         return {
-            "loss": cfm_loss + self.cfg["dur_weight"] * dur_loss + self.cfg["proj_weight"] * proj_loss,
+            "loss": cfm_loss + self.cfg["dur_weight"] * dur_loss + self.cfg["ctc_weight"] * ctc_loss,
             "dmax": dmax.detach(),
             "dsmall": dzero.detach(),
-            "mas_bad": torch.tensor(bad, device=lat.device),
+            "ctc": ctc_loss.detach(),
+            "ctc_fail": torch.tensor(ctc_fail, device=lat.device),
             "cfm": cfm_loss.detach(),
             "dur": dur_loss.detach(),
-            "proj": proj_loss.detach(),
             "t": t.detach(),
         }
 

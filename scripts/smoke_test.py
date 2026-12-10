@@ -38,7 +38,7 @@ print("latent stats", round(float(z.mean()), 3), round(float(z.std()), 3),
 cfg = dict(vocab_size=60, text_dim=64, text_layers=2, text_heads=4, text_ff=128,
            dit_dim=64, dit_layers=2, dit_heads=4, dit_ff=128, latent_dim=128,
            patch_size=2, dropout=0.0, n_emotions=5, n_speakers=1,
-           emotion_dropout=0.0, dur_weight=0.1, proj_weight=0.2)
+           emotion_dropout=0.0, dur_weight=0.1, ctc_weight=0.3)
 m = NeoTTS(cfg).cuda()
 m.set_latent_stats(torch.zeros(128), torch.ones(128))
 B, Tt, Tf = 2, 12, 40

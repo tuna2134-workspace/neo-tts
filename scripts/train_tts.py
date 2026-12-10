@@ -162,7 +162,7 @@ def main() -> None:
     log_path = os.path.join(args.out, "train.jsonl")
     t0 = time.time()
     step = start_step
-    running = {"loss": 0.0, "cfm": 0.0, "dur": 0.0, "proj": 0.0, "dmax": 0.0, "dsmall": 0.0, "mas_bad": 0.0}
+    running = {"loss": 0.0, "cfm": 0.0, "dur": 0.0, "ctc": 0.0, "dmax": 0.0, "dsmall": 0.0, "ctc_fail": 0.0}
     acc_n = 0
     model.train()
     while step < cfg["max_steps"]:
