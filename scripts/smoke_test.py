@@ -8,7 +8,7 @@ import torch
 
 sys.path.insert(0, "/workspace/neo-tts")
 
-from neotts.audio import DACCodec, HOP_LENGTH, SAMPLE_RATE, load_wav  # noqa: E402
+from neotts.audio import DACCodec, HOP_LENGTH, LatentPCA, SAMPLE_RATE, load_wav  # noqa: E402
 from neotts.mas import mas_durations  # noqa: E402
 from neotts.models.tts import NeoTTS  # noqa: E402
 
@@ -29,6 +29,9 @@ print("decoded", rec.shape, round(len(rec) / SAMPLE_RATE, 2), "s")
 n = min(len(w), len(rec))
 sisdr = float(10 * np.log10((np.sum(w[:n] ** 2) + 1e-9) / (np.sum((w[:n] - rec[:n]) ** 2) + 1e-9)))
 print("Si-SDR (codec round-trip)", round(sisdr, 2), "dB")
+pca = LatentPCA("/workspace/neo-tts/data")
+z = pca.project(z)
+print("pca latent", tuple(z.shape))
 print("latent stats", round(float(z.mean()), 3), round(float(z.std()), 3),
       round(float(z.min()), 2), round(float(z.max()), 2))
 

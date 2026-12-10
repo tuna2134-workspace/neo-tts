@@ -71,6 +71,10 @@ def main() -> None:
 
     mean = s / total
     std = np.sqrt(np.maximum(sq / total - mean ** 2, 1e-8))
+    # The PCA spectrum spans 4 orders of magnitude (the tail is codec noise).
+    # Floor the normalisation scale so the flow loss is not dominated by
+    # near-zero-variance directions (equivalent to a soft rank truncation).
+    std = np.maximum(std, 0.01 * std.max())
     torch.save({"mean": torch.tensor(mean, dtype=torch.float32),
                 "std": torch.tensor(std, dtype=torch.float32),
                 "n_frames": total, "pca_k": K},
